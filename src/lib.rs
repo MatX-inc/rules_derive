@@ -78,6 +78,9 @@
 // feature. Enable it only when the `nightly` feature is on.
 #![cfg_attr(feature = "nightly", feature(proc_macro_span))]
 
+use std::collections::HashMap;
+use std::collections::HashSet;
+
 use proc_macro::Delimiter;
 use proc_macro::Group;
 use proc_macro::Ident;
@@ -494,6 +497,106 @@ fn make_ident_inner(item: TokenStream) -> Result<TokenStream> {
     }
   }
   Ok(TokenTree::Ident(Ident::new(&name, proc_macro::Span::call_site())).into())
+}
+
+/// Rewrites each `fresh_tyvar!(Name)` inside its input to an identifier that
+/// does not collide with any other identifier in the block, keeping `Name` if
+/// still free and otherwise picking `Name1`, `Name2`, etc.
+///
+/// Repeated markers for the same `Name` resolve to the same identifier;
+/// distinct names resolve to distinct identifiers. Only identifiers written in
+/// the block are considered, not ones produced by macros it invokes. Pass a
+/// valid type-parameter identifier (using `r#...` for keywords), and do not
+/// nest `with_fresh_tyvars!` blocks.
+///
+/// ```
+/// # use rules_derive::with_fresh_tyvars;
+/// with_fresh_tyvars! {
+///   fn id<fresh_tyvar!(T)>(x: fresh_tyvar!(T)) -> fresh_tyvar!(T) {
+///     struct T;
+///     x
+///   }
+/// }
+/// assert_eq!(id(1), 1);
+/// ```
+///
+/// See `examples/newtype_from.rs`.
+#[proc_macro]
+pub fn with_fresh_tyvars(item: TokenStream) -> TokenStream {
+  let mut used = HashSet::new();
+  let result = collect_idents(item.clone(), &mut used)
+    .and_then(|()| rewrite_tyvars(item, &mut used, &mut HashMap::new()));
+  render_macro_result(result)
+}
+
+fn take_tyvar(s: &mut ParseState) -> Result<Option<Ident>> {
+  if !(s.peek_ident(0, "fresh_tyvar") && s.peek_punct(1, b"!") && s.peek_group(2)) {
+    return Ok(None);
+  }
+  let (mut tokens, span) = match (s.must_next(), s.must_next(), s.must_next()) {
+    (_, _, TokenTree::Group(g)) => (g.stream(), g.span()),
+    _ => unreachable!(),
+  };
+  loop {
+    let mut it = tokens.into_iter();
+    match (it.next(), it.next()) {
+      (Some(TokenTree::Group(g)), None) if g.delimiter() == Delimiter::None => tokens = g.stream(),
+      (Some(TokenTree::Ident(id)), None) if id.to_string() != "$crate" => return Ok(Some(id)),
+      (tt, _) => {
+        let s = tt.map_or(span, |t| t.span());
+        return Err(Msg(s, &"fresh_tyvar!(...) expects a single identifier"));
+      }
+    }
+  }
+}
+
+// Collects every identifier outside of `fresh_tyvar!(...)` markers.
+fn collect_idents(tokens: TokenStream, used: &mut HashSet<String>) -> Result<()> {
+  let mut s = ParseState::new(tokens.into_iter());
+  while !s.at_end() {
+    if take_tyvar(&mut s)?.is_some() {
+      continue;
+    }
+    match s.must_next() {
+      TokenTree::Ident(id) => _ = used.insert(strip_raw(&id)),
+      TokenTree::Group(g) => collect_idents(g.stream(), used)?,
+      _ => {}
+    }
+  }
+  Ok(())
+}
+
+// Picks each name at its first marker, claiming it in `used` so distinct
+// markers never share a name.
+fn rewrite_tyvars(
+  tokens: TokenStream,
+  used: &mut HashSet<String>,
+  chosen: &mut HashMap<String, Ident>,
+) -> Result<TokenStream> {
+  let mut s = ParseState::new(tokens.into_iter());
+  let mut out = Vec::new();
+  while !s.at_end() {
+    out.push(if let Some(id) = take_tyvar(&mut s)? {
+      let base = strip_raw(&id);
+      let fresh = chosen.entry(base.clone()).or_insert_with(|| {
+        if used.insert(base.clone()) {
+          return id.clone();
+        }
+        let mut names = (1..).map(|n| format!("{base}{n}"));
+        Ident::new(&names.find(|c| used.insert(c.clone())).unwrap(), id.span())
+      });
+      with_span(id.span(), TokenTree::Ident(fresh.clone()))
+    } else {
+      match s.must_next() {
+        TokenTree::Group(g) => {
+          let inner = rewrite_tyvars(g.stream(), used, chosen)?;
+          with_span(g.span(), TokenTree::Group(Group::new(g.delimiter(), inner)))
+        }
+        tt => tt,
+      }
+    });
+  }
+  Ok(out.into_iter().collect())
 }
 
 /// Provides a way for `macro_rules` to annotate pieces of syntax with source

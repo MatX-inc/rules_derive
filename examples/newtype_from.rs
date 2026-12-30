@@ -14,28 +14,29 @@ macro_rules! NewtypeFrom {
       }
     }
   ) => {
-    ::rules_derive::with_spans! {
-      // We insert an extra `FromType` generic parameter into the impl. We splice
-      // in the type's own parameters with `$generics_inner` -- the impl bindings
-      // *without* the surrounding `<` and `>` -- so we can place `FromType`
-      // alongside them. We put `FromType` first because Rust requires lifetime
-      // parameters to precede type and const parameters; if the type had its own
-      // lifetimes we'd instead append `FromType` after `$generics_inner`.
-      impl <FromType, $($generics_inner)*>
-          ::std::convert::From<FromType> for $ty where
-        $($generics_where)*
-        $main_fieldty: std::convert::From<FromType>,
-        $(
-          spanned!($empty_fieldty => $empty_fieldty: $crate::ZeroSized,)
-        )*
-      {
-        #[inline]
-        fn from(value: FromType) -> Self {
-          $($qualified_variant)* {
-            $main_fieldname: ::std::convert::From::from(value),
-            $(
-              $empty_fieldname: $crate::ZeroSized::ZERO_SIZED_VALUE,
-            )*
+    ::rules_derive::with_fresh_tyvars! {
+      ::rules_derive::with_spans! {
+        // We insert an extra `FromType` generic parameter into the impl (renamed
+        // via `fresh_tyvar!` if the deriving type already uses that name) and
+        // splice the type's own parameters with `$generics_inner` (without `<` `>`).
+        // These examples have no lifetime parameters, so we prepend it; if the
+        // type had lifetimes, it would have to go after them instead.
+        impl <fresh_tyvar!(FromType), $($generics_inner)*>
+            ::std::convert::From<fresh_tyvar!(FromType)> for $ty where
+          $($generics_where)*
+          $main_fieldty: std::convert::From<fresh_tyvar!(FromType)>,
+          $(
+            spanned!($empty_fieldty => $empty_fieldty: $crate::ZeroSized,)
+          )*
+        {
+          #[inline]
+          fn from(value: fresh_tyvar!(FromType)) -> Self {
+            $($qualified_variant)* {
+              $main_fieldname: ::std::convert::From::from(value),
+              $(
+                $empty_fieldname: $crate::ZeroSized::ZERO_SIZED_VALUE,
+              )*
+            }
           }
         }
       }
@@ -60,8 +61,13 @@ struct NewtypeWithZeroSizedFields(u64, std::marker::PhantomData<u8>);
 #[rules_derive(NewtypeFrom)]
 struct GenericNewtype<T>(u64, std::marker::PhantomData<T>);
 
+// Collides with `FromType`, so `fresh_tyvar!(FromType)` picks `FromType1`.
+#[rules_derive(NewtypeFrom)]
+struct CollidingNewtype<FromType>(u64, std::marker::PhantomData<FromType>);
+
 fn main() {
   assert_eq!(1u64, SimpleNewtype::from(1u16).0);
   assert_eq!(1u64, NewtypeWithZeroSizedFields::from(1u16).0);
   assert_eq!(1u64, GenericNewtype::<u64>::from(1u16).0);
+  assert_eq!(1u64, CollidingNewtype::<u64>::from(1u16).0);
 }
