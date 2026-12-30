@@ -162,6 +162,10 @@ pub(crate) fn with_span(s: Span, mut t: TokenTree) -> TokenTree {
   t.set_span(s);
   t
 }
+pub(crate) fn strip_raw(id: &impl ToString) -> String {
+  let s = id.to_string();
+  s.strip_prefix("r#").unwrap_or(&s).to_owned()
+}
 pub(crate) fn ident(s: &str) -> TokenTree {
   TokenTree::Ident(Ident::new(s, proc_macro::Span::call_site()))
 }
@@ -433,9 +437,7 @@ pub(crate) fn parse_named_fields(input: TokenStream) -> Result<Vec<TokenTree>> {
     // IDENTIFIER
     let field_name = input.next()?;
     // Handle `r#` raw identifiers, for example `r#if` -> `f_if`.
-    let field_name_str = field_name.to_string();
-    let stripped = field_name_str.strip_prefix("r#").unwrap_or(&field_name_str);
-    let field_name_ident = Ident::new(&format!("f_{}", stripped), Span::call_site());
+    let field_name_ident = Ident::new(&format!("f_{}", strip_raw(&field_name)), Span::call_site());
 
     result.push(TokenTree::Ident(field_name_ident)); // $fieldnameident:ident
     result.push(punct('@')); // @
